@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { Expense, Store, CATEGORIES, MONTHS } from '@/lib/types'
-import { PlusCircle, X, Search, Pencil, SlidersHorizontal } from 'lucide-react'
+import { PlusCircle, X, Search, Pencil, SlidersHorizontal, Trash2 } from 'lucide-react'
 
 // ─── Constants ───────────────────────────────────────────────
 
@@ -258,6 +258,11 @@ export default function ExpensesPage() {
   // ── Editing ──────────────────────────────────────────────
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null)
 
+  // ── Deleting ─────────────────────────────────────────────
+  const [selectedExpenseIds, setSelectedExpenseIds] = useState<Set<string>>(new Set())
+  const [deleting, setDeleting]                     = useState(false)
+  const [deleteError, setDeleteError]               = useState<string | null>(null)
+
   // ── Form fields ──────────────────────────────────────────
   const [title, setTitle]                   = useState('')
   const [category, setCategory]             = useState('')
@@ -351,6 +356,11 @@ export default function ExpensesPage() {
     fetchExpenses()
     fetchActiveStores()
   }, [])
+
+  // Clear row selection whenever filters change, so hidden rows can't be deleted by accident
+  useEffect(() => {
+    setSelectedExpenseIds(new Set())
+  }, [filterTitle, filterMonth, filterYear])
 
   // ── Form helpers ─────────────────────────────────────────
   const resetForm = () => {
@@ -449,6 +459,76 @@ export default function ExpensesPage() {
 
   const handleManualChange = (id: string, val: string) => {
     setManualAmounts((prev) => ({ ...prev, [id]: val }))
+  }
+
+  // ── Delete ────────────────────────────────────────────────
+  // Allocations are removed automatically by the database (on delete cascade).
+  const deleteExpenses = async (ids: string[], confirmMessage: string) => {
+    if (ids.length === 0) return
+    if (!window.confirm(confirmMessage)) return
+
+    setDeleting(true)
+    setDeleteError(null)
+
+    // Delete in chunks so the request URL never gets too long
+    const CHUNK = 100
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK)
+      const { error: delError } = await supabase
+        .from('expenses')
+        .delete()
+        .in('id', chunk)
+
+      if (delError) {
+        setDeleteError('Could not delete. Please try again.')
+        setDeleting(false)
+        await fetchExpenses()
+        return
+      }
+    }
+
+    setSelectedExpenseIds(new Set())
+    await fetchExpenses()
+    setDeleting(false)
+  }
+
+  const handleDeleteOne = (expense: Expense) =>
+    deleteExpenses(
+      [expense.id],
+      `Delete ${expense.title}? This will also remove its allocations from all stores. This cannot be undone.`
+    )
+
+  const handleDeleteSelected = () =>
+    deleteExpenses(
+      Array.from(selectedExpenseIds),
+      `Delete ${selectedExpenseIds.size} expense${selectedExpenseIds.size !== 1 ? 's' : ''}? This will also remove all their store allocations. This cannot be undone.`
+    )
+
+  const handleDeleteFiltered = () =>
+    deleteExpenses(
+      filteredExpenses.map((e) => e.id),
+      `Delete all ${filteredExpenses.length} expense${filteredExpenses.length !== 1 ? 's' : ''} matching the current filters? This cannot be undone.`
+    )
+
+  const toggleExpenseSelected = (id: string) => {
+    setSelectedExpenseIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const allVisibleSelected =
+    filteredExpenses.length > 0 && filteredExpenses.every((e) => selectedExpenseIds.has(e.id))
+
+  const toggleSelectAllVisible = () => {
+    setSelectedExpenseIds((prev) => {
+      const next = new Set(prev)
+      if (allVisibleSelected) filteredExpenses.forEach((e) => next.delete(e.id))
+      else filteredExpenses.forEach((e) => next.add(e.id))
+      return next
+    })
   }
 
   // ── Save (create or update) ───────────────────────────────
@@ -674,8 +754,48 @@ export default function ExpensesPage() {
               Clear Filters
             </button>
           )}
+
+          {/* Delete all filtered */}
+          <button
+            onClick={handleDeleteFiltered}
+            disabled={deleting || filteredExpenses.length === 0}
+            className="ml-auto flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 border border-red-200 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors bg-white disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Trash2 size={13} />
+            Delete All Filtered
+          </button>
         </div>
       </div>
+
+      {/* Delete error */}
+      {deleteError && (
+        <div className="mb-4 px-4 py-3 bg-red-50 border border-red-200 text-red-700 text-sm rounded-lg">
+          {deleteError}
+        </div>
+      )}
+
+      {/* Bulk delete bar */}
+      {selectedExpenseIds.size > 0 && (
+        <div className="mb-4 flex items-center gap-4 bg-red-50 border border-red-200 rounded-xl px-5 py-3">
+          <span className="text-sm font-medium text-red-700">
+            {selectedExpenseIds.size} selected
+          </span>
+          <button
+            onClick={handleDeleteSelected}
+            disabled={deleting}
+            className="flex items-center gap-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 px-3 py-2 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <Trash2 size={13} />
+            {deleting ? 'Deleting…' : 'Delete Selected'}
+          </button>
+          <button
+            onClick={() => setSelectedExpenseIds(new Set())}
+            className="text-xs text-gray-500 hover:text-gray-800 underline"
+          >
+            Clear selection
+          </button>
+        </div>
+      )}
 
       {/* Expenses table */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200">
@@ -691,6 +811,16 @@ export default function ExpensesPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50 text-xs text-gray-500 uppercase tracking-wide">
+                <th className="pl-6 pr-2 py-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAllVisible}
+                    disabled={filteredExpenses.length === 0}
+                    className="accent-indigo-600"
+                    aria-label="Select all visible expenses"
+                  />
+                </th>
                 <th className="px-6 py-3 text-left font-medium">Title</th>
                 <th className="px-6 py-3 text-left font-medium">Category</th>
                 <th className="px-6 py-3 text-left font-medium">Period</th>
@@ -702,11 +832,11 @@ export default function ExpensesPage() {
             <tbody className="divide-y divide-gray-100">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-gray-400">Loading expenses…</td>
+                  <td colSpan={7} className="px-6 py-12 text-center text-gray-400">Loading expenses…</td>
                 </tr>
               ) : filteredExpenses.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-gray-400">
+                  <td colSpan={7} className="px-6 py-12 text-center text-gray-400">
                     {expenses.length === 0
                       ? 'No expenses yet. Click "Log Expense" to get started.'
                       : 'No expenses match the current filters.'}
@@ -714,7 +844,19 @@ export default function ExpensesPage() {
                 </tr>
               ) : (
                 filteredExpenses.map((expense) => (
-                  <tr key={expense.id} className="hover:bg-gray-50 transition-colors">
+                  <tr
+                    key={expense.id}
+                    className={`transition-colors ${selectedExpenseIds.has(expense.id) ? 'bg-red-50/50' : 'hover:bg-gray-50'}`}
+                  >
+                    <td className="pl-6 pr-2 py-4 w-8">
+                      <input
+                        type="checkbox"
+                        checked={selectedExpenseIds.has(expense.id)}
+                        onChange={() => toggleExpenseSelected(expense.id)}
+                        className="accent-indigo-600"
+                        aria-label={`Select ${expense.title}`}
+                      />
+                    </td>
                     <td className="px-6 py-4 font-medium text-gray-900">{expense.title}</td>
                     <td className="px-6 py-4 text-gray-500">{expense.category ?? '—'}</td>
                     <td className="px-6 py-4 text-gray-500">
@@ -727,13 +869,23 @@ export default function ExpensesPage() {
                       <AllocationBadge mode={expense.allocation_mode as AllocationMode} />
                     </td>
                     <td className="px-6 py-4 text-right">
-                      <button
-                        onClick={() => handleEdit(expense)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 border border-indigo-200 hover:bg-indigo-50 px-3 py-1.5 rounded-lg transition-colors"
-                      >
-                        <Pencil size={12} />
-                        Edit
-                      </button>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          onClick={() => handleEdit(expense)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-600 hover:text-indigo-800 border border-indigo-200 hover:bg-indigo-50 px-3 py-1.5 rounded-lg transition-colors"
+                        >
+                          <Pencil size={12} />
+                          Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteOne(expense)}
+                          disabled={deleting}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:text-red-700 border border-red-200 hover:bg-red-50 px-3 py-1.5 rounded-lg transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 size={12} />
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -744,7 +896,7 @@ export default function ExpensesPage() {
             {!loading && filteredExpenses.length > 0 && (
               <tfoot>
                 <tr className="border-t-2 border-gray-200 bg-gray-50">
-                  <td className="px-6 py-4 text-sm font-semibold text-gray-700" colSpan={3}>
+                  <td className="px-6 py-4 text-sm font-semibold text-gray-700" colSpan={4}>
                     {hasActiveFilters
                       ? `Total (${filteredExpenses.length} of ${expenses.length} expenses)`
                       : `Total (${expenses.length} expense${expenses.length !== 1 ? 's' : ''})`}
